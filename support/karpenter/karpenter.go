@@ -41,6 +41,12 @@ const (
 	// KarpenterSubnetsConfigMapName is the name of the configmap containing the aggregated subnet IDs
 	// from all user-defined OpenshiftEC2NodeClass resources.
 	KarpenterSubnetsConfigMapName = "karpenter-subnets"
+	// KarpenterLocalZoneMTUConfigMapName is the name of the ConfigMap containing the MachineConfig
+	// that sets MTU 9001 on the primary NIC for nodes in AWS Local Zones or Wavelength Zones.
+	// RHCOS does not honor DHCP option 26 (MTU) automatically, so without this config the physical
+	// NIC defaults to 1500, preventing OVN-Kubernetes from configuring its overlay network
+	// (which requires br-ex MTU >= overlay MTU + 58 bytes of Geneve header overhead).
+	KarpenterLocalZoneMTUConfigMapName = "set-local-zone-mtu"
 )
 
 // KarpenterBaseTaints is the set of taints applied to nodes registered by Karpenter.
@@ -100,6 +106,14 @@ func KarpenterTaintConfigManifest() (string, error) {
 // per-OpenshiftEC2NodeClass KubeletConfig in the HCP namespace.
 func KarpenterNodeClassKubeletConfigName(nodeClassName string) string {
 	return fmt.Sprintf("karpenter-kubelet-%s", nodeClassName)
+}
+
+// IsEdgeComputeZone returns true when zoneName is an AWS Local Zone or Wavelength Zone,
+// as opposed to a standard Availability Zone.
+// Standard AZs have names with 3 dash-separated segments (e.g. "us-east-1a").
+// Local Zones have 5 segments (e.g. "us-east-1-bog-1a") and Wavelength Zones have 6+.
+func IsEdgeComputeZone(zoneName string) bool {
+	return len(strings.Split(zoneName, "-")) > 3
 }
 
 // ErrHCPNotFound is returned when no HostedControlPlane is found in the namespace.

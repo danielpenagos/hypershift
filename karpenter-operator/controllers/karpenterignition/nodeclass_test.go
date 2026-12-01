@@ -613,3 +613,58 @@ func TestSetStatus(t *testing.T) {
 		g.Expect(nc.object.Object["status"]).NotTo(HaveKey("releaseImage"))
 	})
 }
+
+func TestStatusSubnetZones(t *testing.T) {
+	testCases := map[string]struct {
+		subnets       []interface{}
+		expectedZones []string
+	}{
+		"no subnets returns empty slice": {
+			subnets:       []interface{}{},
+			expectedZones: []string{},
+		},
+		"standard AZ subnets returns their zones": {
+			subnets: []interface{}{
+				map[string]interface{}{"id": "subnet-aaa", "zone": "us-east-1a", "zoneID": "use1-az1"},
+				map[string]interface{}{"id": "subnet-bbb", "zone": "us-east-1b", "zoneID": "use1-az2"},
+			},
+			expectedZones: []string{"us-east-1a", "us-east-1b"},
+		},
+		"local zone subnet returns its zone": {
+			subnets: []interface{}{
+				map[string]interface{}{"id": "subnet-ccc", "zone": "us-east-1-bog-1a", "zoneID": "use1-bog1-az1"},
+			},
+			expectedZones: []string{"us-east-1-bog-1a"},
+		},
+		"mixed subnets returns all zones": {
+			subnets: []interface{}{
+				map[string]interface{}{"id": "subnet-aaa", "zone": "us-east-1a", "zoneID": "use1-az1"},
+				map[string]interface{}{"id": "subnet-ccc", "zone": "us-east-1-bog-1a", "zoneID": "use1-bog1-az1"},
+			},
+			expectedZones: []string{"us-east-1a", "us-east-1-bog-1a"},
+		},
+		"subnet without zone field is skipped": {
+			subnets: []interface{}{
+				map[string]interface{}{"id": "subnet-aaa"},
+			},
+			expectedZones: []string{},
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			nc := newNodeClass(schema.GroupVersionKind{
+				Group: "karpenter.hypershift.openshift.io", Version: "v1", Kind: "OpenshiftEC2NodeClass",
+			})
+			if err := unstructured.SetNestedSlice(nc.object.Object, tc.subnets, "status", "subnets"); err != nil {
+				t.Fatalf("failed to set subnets: %v", err)
+			}
+
+			zones, err := nc.statusSubnetZones()
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(zones).To(ConsistOf(tc.expectedZones))
+		})
+	}
+}

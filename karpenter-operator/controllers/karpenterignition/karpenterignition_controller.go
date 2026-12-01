@@ -145,6 +145,21 @@ func (r *KarpenterIgnitionReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, fmt.Errorf("failed to reconcile taint configmap: %w", err)
 	}
 
+	subnetZones, err := nodeClass.statusSubnetZones()
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to read nodeclass subnet zones: %w", err)
+	}
+	hasLocalZone := false
+	for _, zone := range subnetZones {
+		if karpenterutil.IsEdgeComputeZone(zone) {
+			hasLocalZone = true
+			break
+		}
+	}
+	if err := r.reconcileLocalZoneMTUConfigMap(ctx, hcp, hasLocalZone); err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to reconcile local zone MTU configmap: %w", err)
+	}
+
 	hostedCluster, err := hostedClusterFromHCP(hcp, r.IgnitionEndpoint)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to get HostedCluster: %w", err)
@@ -201,7 +216,7 @@ func (r *KarpenterIgnitionReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, err
 	}
 
-	if err := r.reconcileNodeClassToken(ctx, hcp, hostedCluster, nodeClass, releaseImage, !kubeletConfig.IsZero()); err != nil {
+	if err := r.reconcileNodeClassToken(ctx, hcp, hostedCluster, nodeClass, releaseImage, !kubeletConfig.IsZero(), hasLocalZone); err != nil {
 		log.Error(err, "failed to reconcile token for NodeClass", "name", nodeClass.object.GetName())
 		// Update conditions without advancing version status before token reconciliation succeeds.
 		r.updateVersionStatusAfterTokenError(ctx, nodeClass, releaseImage, skewErr)
@@ -357,6 +372,32 @@ func (r *KarpenterIgnitionReconciler) reconcileTaintConfigMap(ctx context.Contex
 	return err
 }
 
+// reconcileLocalZoneMTUConfigMap ensures the local zone MTU ConfigMap exists in the HCP namespace
+// when any of the NodeClass subnets is in an AWS Local Zone or Wavelength Zone, and deletes it otherwise.
+// The ConfigMap contains a MachineConfig that sets MTU 9001 on the primary NIC via NMState, allowing
+// OVN-Kubernetes to configure its Geneve overlay (which requires br-ex MTU >= overlay MTU + 58 bytes).
+func (r *KarpenterIgnitionReconciler) reconcileLocalZoneMTUConfigMap(ctx context.Context, hcp *hyperv1.HostedControlPlane, hasLocalZone bool) error {
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      karpenterutil.KarpenterLocalZoneMTUConfigMapName,
+			Namespace: hcp.Namespace,
+		},
+	}
+	if !hasLocalZone {
+		_, err := k8sutil.DeleteIfNeeded(ctx, r.ManagementClient, cm)
+		return err
+	}
+	manifest, err := GenerateAWSLocalZoneMTUMachineConfig()
+	if err != nil {
+		return fmt.Errorf("failed to generate local zone MTU manifest: %w", err)
+	}
+	_, err = r.CreateOrUpdate(ctx, r.ManagementClient, cm, func() error {
+		cm.Data = map[string]string{"config": manifest}
+		return nil
+	})
+	return err
+}
+
 // reconcileNodeClassToken reconciles the ignition token and user-data secrets for a NodeClass.
 func (r *KarpenterIgnitionReconciler) reconcileNodeClassToken(
 	ctx context.Context,
@@ -365,10 +406,11 @@ func (r *KarpenterIgnitionReconciler) reconcileNodeClassToken(
 	nodeClass *nodeClass,
 	releaseImage string,
 	hasKubeletConfig bool,
+	hasLocalZone bool,
 ) error {
 	log := ctrl.LoggerFrom(ctx).WithValues("nodeclass", nodeClass.object.GetName())
 
-	np := r.createInMemoryNodePool(hcp, nodeClass.object, releaseImage, hasKubeletConfig)
+	np := r.createInMemoryNodePool(hcp, nodeClass.object, releaseImage, hasKubeletConfig, hasLocalZone)
 
 	cg, err := r.buildConfigGenerator(ctx, hostedCluster, np, hcp.Namespace)
 	if err != nil {
@@ -442,6 +484,7 @@ func (r *KarpenterIgnitionReconciler) createInMemoryNodePool(
 	nodeClass client.Object,
 	releaseImage string,
 	hasKubeletConfig bool,
+	hasLocalZone bool,
 ) *hyperv1.NodePool {
 	// When kubelet configuration is present, the per-nodeclass kubelet ConfigMap is generated with
 	// KarpenterBaseTaintMap merged in (so registerWithTaints is always present), so
@@ -456,6 +499,11 @@ func (r *KarpenterIgnitionReconciler) createInMemoryNodePool(
 		configRefs = []corev1.LocalObjectReference{
 			{Name: karpenterutil.KarpenterTaintConfigMapName},
 		}
+	}
+	if hasLocalZone {
+		configRefs = append(configRefs, corev1.LocalObjectReference{
+			Name: karpenterutil.KarpenterLocalZoneMTUConfigMapName,
+		})
 	}
 
 	return &hyperv1.NodePool{

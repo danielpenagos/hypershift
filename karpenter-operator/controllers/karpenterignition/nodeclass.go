@@ -50,6 +50,27 @@ func (n *nodeClass) statusVersion() (string, error) {
 	return version, nil
 }
 
+// statusSubnetZones returns the availability zone names of the subnets resolved in the NodeClass status.
+// This is used to detect whether any subnet is in an AWS Local Zone or Wavelength Zone.
+func (n *nodeClass) statusSubnetZones() ([]string, error) {
+	subnets, _, err := unstructured.NestedSlice(n.object.Object, "status", "subnets")
+	if err != nil {
+		return nil, fmt.Errorf("failed to read NodeClass status.subnets: %w", err)
+	}
+	zones := make([]string, 0, len(subnets))
+	for _, s := range subnets {
+		subnetMap, ok := s.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		zone, _, _ := unstructured.NestedString(subnetMap, "zone")
+		if zone != "" {
+			zones = append(zones, zone)
+		}
+	}
+	return zones, nil
+}
+
 func (n *nodeClass) kubeletConfig() (hyperkarpenterv1.KubeletConfiguration, error) {
 	kubeletConfig, _, err := unstructured.NestedMap(n.object.Object, "spec", "kubelet")
 	if err != nil {

@@ -2651,7 +2651,7 @@ func TestCreateInMemoryNodePool(t *testing.T) {
 			// KubeletConfig is nil
 		}
 
-		np := r.createInMemoryNodePool(hcp, nodeClass, hcp.Spec.ReleaseImage, false)
+		np := r.createInMemoryNodePool(hcp, nodeClass, hcp.Spec.ReleaseImage, false, false)
 
 		g.Expect(np.Spec.Config).To(HaveLen(1))
 		g.Expect(np.Spec.Config[0].Name).To(Equal(karpenterutil.KarpenterTaintConfigMapName))
@@ -2677,7 +2677,7 @@ func TestCreateInMemoryNodePool(t *testing.T) {
 			},
 		}
 
-		np := r.createInMemoryNodePool(hcp, nodeClass, hcp.Spec.ReleaseImage, true)
+		np := r.createInMemoryNodePool(hcp, nodeClass, hcp.Spec.ReleaseImage, true, false)
 
 		// When Spec.Kubelet is set, only the per-nodeclass kubelet config ref is included.
 		// set-karpenter-taint is omitted because the taint is merged into the per-nodeclass

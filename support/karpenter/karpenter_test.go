@@ -394,3 +394,28 @@ func TestKarpenterBaseTaintTolerations(t *testing.T) {
 		g.Expect(toleration.Effect).To(Equal(KarpenterBaseTaints[i].Effect))
 	}
 }
+
+func TestIsEdgeComputeZone(t *testing.T) {
+	testCases := map[string]struct {
+		zoneName string
+		expected bool
+	}{
+		"standard AZ us-east-1a is not an edge zone":          {zoneName: "us-east-1a", expected: false},
+		"standard AZ us-east-1b is not an edge zone":          {zoneName: "us-east-1b", expected: false},
+		"standard AZ ap-southeast-1a is not an edge zone":     {zoneName: "ap-southeast-1a", expected: false},
+		"standard AZ eu-central-1a is not an edge zone":       {zoneName: "eu-central-1a", expected: false},
+		"Bogotá local zone is an edge zone":                   {zoneName: "us-east-1-bog-1a", expected: true},
+		"Buenos Aires local zone is an edge zone":             {zoneName: "us-east-1-bue-1a", expected: true},
+		"New York local zone is an edge zone":                 {zoneName: "us-east-1-nyc-1a", expected: true},
+		"Chicago local zone is an edge zone":                  {zoneName: "us-east-1-chi-1a", expected: true},
+		"Wavelength Zone is an edge zone":                     {zoneName: "us-east-1-wl1-nyc-wlz-1", expected: true},
+		"empty string is not an edge zone":                    {zoneName: "", expected: false},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			g.Expect(IsEdgeComputeZone(tc.zoneName)).To(Equal(tc.expected))
+		})
+	}
+}
