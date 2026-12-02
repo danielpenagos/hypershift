@@ -374,15 +374,8 @@ func (r *KarpenterIgnitionReconciler) reconcileTaintConfigMap(ctx context.Contex
 
 // reconcileLocalZoneMTUConfigMap ensures the local zone MTU ConfigMap exists in the HCP namespace
 // when any of the NodeClass subnets is in an AWS Local Zone or Wavelength Zone, and deletes it otherwise.
-//
-// The ConfigMap contains a MachineConfig that uses NMState to set the primary NIC MTU on the node to
-// the value required by the cluster's OVN-Kubernetes overlay configuration. RHCOS does not honor DHCP
-// option 26 (interface MTU) automatically, so without this config the physical NIC stays at 1500 bytes,
-// preventing OVN-Kubernetes from configuring br-ex to the required overlay MTU + Geneve overhead.
-//
-// When the cluster's configured overlay MTU requires a physical uplink of 1500 bytes or fewer (i.e.
-// no jumbo-frame configuration), the ConfigMap is not created because standard Ethernet already provides
-// sufficient MTU and no override is needed.
+// The ConfigMap contains a MachineConfig that sets MTU 9001 on the primary NIC via NMState, allowing
+// OVN-Kubernetes to configure its Geneve overlay (which requires br-ex MTU >= overlay MTU + 58 bytes).
 func (r *KarpenterIgnitionReconciler) reconcileLocalZoneMTUConfigMap(ctx context.Context, hcp *hyperv1.HostedControlPlane, hasLocalZone bool) error {
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
@@ -394,26 +387,9 @@ func (r *KarpenterIgnitionReconciler) reconcileLocalZoneMTUConfigMap(ctx context
 		_, err := k8sutil.DeleteIfNeeded(ctx, r.ManagementClient, cm)
 		return err
 	}
-
-	// Read the OVN overlay MTU from the HCP operator configuration.
-	// When unset (0), GenerateAWSLocalZoneMTUMachineConfig uses the default (8901).
-	var overlayMTU int32
-	if hcp.Spec.OperatorConfiguration != nil &&
-		hcp.Spec.OperatorConfiguration.ClusterNetworkOperator != nil &&
-		hcp.Spec.OperatorConfiguration.ClusterNetworkOperator.OVNKubernetesConfig != nil {
-		overlayMTU = hcp.Spec.OperatorConfiguration.ClusterNetworkOperator.OVNKubernetesConfig.MTU
-	}
-
-	manifest, err := GenerateAWSLocalZoneMTUMachineConfig(overlayMTU)
+	manifest, err := GenerateAWSLocalZoneMTUMachineConfig()
 	if err != nil {
 		return fmt.Errorf("failed to generate local zone MTU manifest: %w", err)
-	}
-	// GenerateAWSLocalZoneMTUMachineConfig returns an empty string when the required
-	// uplink MTU is at or below 1500 bytes — meaning standard Ethernet is sufficient
-	// and no NMState override is needed. Delete the ConfigMap in that case.
-	if manifest == "" {
-		_, err := k8sutil.DeleteIfNeeded(ctx, r.ManagementClient, cm)
-		return err
 	}
 	_, err = r.CreateOrUpdate(ctx, r.ManagementClient, cm, func() error {
 		cm.Data = map[string]string{"config": manifest}

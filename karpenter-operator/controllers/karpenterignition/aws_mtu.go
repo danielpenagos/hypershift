@@ -20,89 +20,31 @@ const (
 	awsLocalZoneMTUMachineConfigName = "99-aws-local-zone-mtu"
 	awsLocalZoneMTUNMStatePath       = "/etc/nmstate/99-local-zone-mtu.yml"
 	awsLocalZoneIgnitionVersion      = "3.2.0"
-
-	// ovnGeneveMTUOverhead is the number of bytes subtracted from the physical uplink
-	// MTU to derive the OVN overlay (tunnel) MTU. OVN-Kubernetes uses this convention
-	// throughout: overlay_mtu = uplink_mtu - ovnGeneveMTUOverhead.
-	// Source: HyperShift API field comment for OVNKubernetesConfig.MTU.
-	ovnGeneveMTUOverhead = 100
-
-	// defaultOVNOverlayMTU is the OVN overlay MTU used when no explicit value is
-	// configured. It corresponds to an uplink of 9001 bytes (AWS jumbo frames)
-	// minus the 100-byte Geneve overhead.
-	defaultOVNOverlayMTU = 8901
-
-	// standardEthernetMTU is the conventional MTU for standard Ethernet frames.
-	// When the required uplink MTU is at or below this value the RHCOS node already
-	// has sufficient physical MTU and no NMState override is needed.
-	standardEthernetMTU = 1500
 )
 
-// RequiredUplinkMTU returns the minimum physical (uplink) MTU that a node must have
-// for OVN-Kubernetes to configure its Geneve overlay network correctly.
-//
-// OVN derives the overlay MTU as: overlay_mtu = uplink_mtu - ovnGeneveMTUOverhead.
-// Therefore the inverse is: required_uplink_mtu = overlay_mtu + ovnGeneveMTUOverhead.
-//
-// overlayMTU == 0 means the cluster uses the default (8901, based on 9001 uplink).
-//
-// This function is exported so callers can decide whether a node's physical MTU is
-// already sufficient (>= RequiredUplinkMTU) and skip the NMState override.
-func RequiredUplinkMTU(overlayMTU int32) int32 {
-	if overlayMTU <= 0 {
-		overlayMTU = defaultOVNOverlayMTU
-	}
-	return overlayMTU + ovnGeneveMTUOverhead
-}
-
 // GenerateAWSLocalZoneMTUMachineConfig generates a MachineConfig that places an NMState
-// file on the node to explicitly set the primary NIC MTU to the required uplink value.
+// file on the node to set MTU 9001 on the primary network interface.
 //
-// # Problem
+// AWS Local Zones and Wavelength Zones physically support jumbo frames (9001 MTU) but
+// RHCOS does not honor DHCP option 26 (interface MTU) automatically. Without an explicit
+// NMState configuration, the primary NIC defaults to 1500 bytes, which prevents
+// OVN-Kubernetes from configuring its Geneve overlay network: the overlay MTU requires
+// the physical bridge (br-ex) to be at least overlay_mtu + 58 bytes of Geneve header
+// (e.g. 8901 + 58 = 8959), which is unachievable with a 1500-byte physical interface.
 //
-// AWS Local Zones and Wavelength Zones physically support jumbo frames (up to 9001 bytes
-// MTU) but RHCOS does not honor DHCP option 26 (interface MTU) automatically. Without an
-// explicit NMState configuration, the primary NIC defaults to 1500 bytes at first boot.
-// OVN-Kubernetes then fails to configure its Geneve overlay because br-ex — which inherits
-// the physical interface MTU — cannot reach the minimum required value:
-//
-//	required br-ex MTU = overlay_mtu + ovnGeneveMTUOverhead (e.g. 8901 + 100 = 9001)
-//
-// # Targeted MTU
-//
-// The function accepts the cluster's configured OVN overlay MTU (from
-// HCP.Spec.OperatorConfiguration.ClusterNetworkOperator.OVNKubernetesConfig.MTU).
-// When the value is 0 the cluster uses the default (8901, corresponding to a 9001-byte
-// uplink). The target physical MTU is computed as overlay_mtu + ovnGeneveMTUOverhead.
-//
-// If the resulting target is <= 1500 bytes the fix is not needed: standard Ethernet
-// already provides sufficient physical MTU for the configured overlay. In that case
-// the function returns an empty string and the caller must skip the ConfigMap.
-//
-// # Interface selector
-//
-// The NMState file uses driver:ena as the selector so the configuration applies
-// regardless of the kernel interface naming scheme:
-//   - ens5  — older Nitro instance families (t3, c5, m5, r5)
-//   - enp39s0 — newer Nitro instance families (m7i, c7i)
-func GenerateAWSLocalZoneMTUMachineConfig(overlayMTU int32) (string, error) {
-	targetMTU := RequiredUplinkMTU(overlayMTU)
-
-	// No override needed: even a 1500-byte physical interface is sufficient
-	// for the configured overlay MTU.
-	if targetMTU <= standardEthernetMTU {
-		return "", nil
-	}
-
-	nmstateContent := []byte(fmt.Sprintf(`interfaces:
+// The NMState file uses driver:ena as the interface selector so that the configuration
+// applies regardless of the interface naming scheme (ens5 on older Nitro instance types,
+// enp39s0 on newer ones such as m7i and c7i).
+func GenerateAWSLocalZoneMTUMachineConfig() (string, error) {
+	nmstateContent := []byte(`interfaces:
   - name: ""
     type: ethernet
     state: up
-    mtu: %d
+    mtu: 9001
     match:
       driver:
         - ena
-`, targetMTU))
+`)
 
 	ignConfig := ignitionapi.Config{
 		Ignition: ignitionapi.Ignition{
